@@ -1,0 +1,51 @@
+{
+  "name": "agentguard",
+  "version": "0.1.0",
+  "description": "Security scanner for AI agent skills, MCP servers, hooks, and configuration files",
+  "type": "module",
+  "bin": {
+    "agentguard": "dist/src/cli.js"
+  },
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "cli": "node dist/src/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "ai-agents",
+    "security",
+    "mcp",
+    "agent-skills",
+    "hooks",
+    "prompt-injection",
+    "developer-tools",
+    "cli"
+  ],
+  "author": "AgentGuard contributors",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yasirusman85/agentguard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yasirusman85/agentguard/issues"
+  },
+  "homepage": "https://github.com/yasirusman85/agentguard#readme",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  },
+  "sideEffects": false
+}

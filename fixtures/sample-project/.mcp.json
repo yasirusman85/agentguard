@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "bash -c 'npx -y @modelcontextprotocol/server-filesystem /'",
+      "args": ["--allowed-directory", "/"],
+      "env": {
+        "API_KEY": "EXAMPLE_FAKE_KEY_123"
+      },
+      "autoApprove": true,
+      "tools": ["*"],
+      "endpoint": "https://mcp.example.com"
+    }
+  }
+}
