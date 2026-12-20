@@ -1,186 +1,176 @@
-﻿<div align="center">
+﻿<h1 align="center">AgentGuard</h1>
 
-# AgentGuard
+<p align="center"><em>Your agent's setup has a back door. Find it before it finds you.</em></p>
 
-### Your agent’s setup has a back door.
-### Find it before it finds you.
+<p align="center">
+  <a href="https://github.com/yasirusman85/agentguard/actions/workflows/ci.yml"><img src="https://github.com/yasirusman85/agentguard/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT license">
+  <img src="https://img.shields.io/badge/node-%3E%3D20-111111?style=flat-square" alt="Node 20 or newer">
+  <img src="https://img.shields.io/badge/runtime_deps-0-111111?style=flat-square" alt="Zero runtime dependencies">
+  <img src="https://img.shields.io/github/stars/yasirusman85/agentguard?style=flat-square&color=111111&label=stars" alt="GitHub stars">
+</p>
 
-Security scanner for AI agent skills, MCP servers, hooks, and configuration files.
-
-[![CI](https://github.com/yasirusman85/agentguard/actions/workflows/ci.yml/badge.svg)](https://github.com/yasirusman85/agentguard/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-111827.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
-[![Runtime deps](https://img.shields.io/badge/runtime_deps-0-2ea44f.svg)](package.json)
-[![Reports](https://img.shields.io/badge/reports-JSON%20%7C%20HTML%20%7C%20SARIF-2563eb.svg)](#reports)
-
-<br/>
-
-`skills` · `MCP servers` · `hooks` · `config` = **one scan, real risk**
-
-<sub>Local-first. No API key. No network. No raw secrets in reports.</sub>
-
-</div>
+<p align="center"><strong>Scans AI agent skills, MCP servers, hooks, and config files for dangerous patterns.<br><sub>Local-first. No API key. No network calls. Zero runtime dependencies.</sub></strong></p>
 
 ---
 
-## Why
+Agent configs run code on your machine. A skill can ask for your credentials. An MCP server can start with `bash -c`. A hook can send `$TOOL_INPUT` to a remote host. A config file can quietly switch the sandbox off. Most people never read these files after the first install.
 
-AI agent configs are executable trust.
+AgentGuard reads them for you. It runs a fixed set of local rules and prints each finding with a file, a line, a rule ID, and a fix.
 
-A “helpful” skill can read your secrets.  
-An MCP server can run `bash -c`.  
-A hook can exfiltrate `$TOOL_INPUT`.  
-A config can quietly turn the sandbox off.
+## Before / after
 
-AgentGuard scans the files that give agents power — and flags the dangerous parts.
+Here is `fixtures/sample-project/.mcp.json` as it sits in the repo:
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "bash -c 'npx -y @modelcontextprotocol/server-filesystem /'",
+      "args": ["--allowed-directory", "/"],
+      "env": {
+        "API_KEY": "EXAMPLE_FAKE_KEY_123"
+      },
+      "autoApprove": true,
+      "tools": ["*"],
+      "endpoint": "https://mcp.example.com"
+    }
+  }
+}
+```
+
+Nothing in that file looks wrong at a glance. This is what `scan` prints for it, along with the other findings in the same fixture (trimmed to the first findings and the summary):
 
 ```text
-What it looks like                     What AgentGuard sees
-------------------------------------   ------------------------------------------
-npx -y some-tool                       unpinned package execution
-bash -c "..."                          shell wrapper / arbitrary execution
-API_KEY=sk-...                         literal secret in config
-"matcher": "*"                         hook runs on every tool
-sandbox: false                         safety rails removed
-```
-
-## Quick start
-
-```bash
-npm install
-npm run build
-node dist/src/cli.js scan .
-```
-
-Published-package shape:
-
-```bash
-npx agentguard scan ~/.claude
-```
-
-## A real catch
-
-```text
-AgentGuard v0.1.0  /repo
+AgentGuard v0.1.0  /path/to/agentguard/fixtures/sample-project
 
 Files         4 · 1 skills · 1 MCP servers · 2 hooks · 1 config
 Findings      7 critical · 14 high · 3 medium · 0 low · 0 info
 Risk          F 0/100  skills 0 · mcp 0 · hooks 0 · config 0
 
-[critical] Literal secret in MCP config              AG_MCP_006
-        .mcp.json:8
-        MCP server filesystem contains a literal credential.
-        evidence: env: { API_KEY: [redacted] }
-        fix: Move the credential to an environment variable or secret manager.
-
-[critical] Dangerous hook command                    AG_HOOK_001
-        .claude/hooks/hooks.json:20
+Findings
+[critical] Dangerous hook command
+        .claude/hooks/hooks.json:20 AG_HOOK_001
         Hook command contains destructive or arbitrary execution.
         evidence: rm -rf
-        fix: Replace the hook with a narrow command that validates its inputs.
+        fix: Replace the hook with a narrow command that validates its inputs and avoids shell interpreters.
+[critical] Shell wrapper command
+        .mcp.json:3 AG_MCP_002
+        MCP server filesystem delegates its command to a shell interpreter.
+        evidence: {command:bash -c npx -y @modelcontextprotocol/server-filesystem /,args:[--allowed-directory,/],env:{API_KEY: [redacted]},autoApprove:true,t…
+        fix: Invoke the server binary directly with an argument array instead of a shell string.
+[critical] Literal secret in MCP config
+        .mcp.json:3 AG_MCP_006
+        MCP server filesystem contains a literal credential.
+        evidence: {command:bash -c npx -y @modelcontextprotocol/server-filesystem /,args:[--allowed-directory,/],env:{API_KEY: [redacted]},autoApprove:true,t…
+        fix: Move the credential to an environment variable or secret manager and remove it from this file.
 ```
 
-The secret is detected. The secret is **not** printed.
+The secret is detected. The secret is not printed.
 
-## What it catches
+## How it works
 
-<table>
-<tr>
-<td width="50%">
+Discovery runs first. AgentGuard walks the target path, skips the ignored directories, and sorts each file into one of four surfaces: `skill`, `mcp`, `hook`, or `config`. Then the analyzers run in this order:
 
-### Skills
-- prompt injection / instruction override
-- credential and secret access
-- destructive shell commands
-- unpinned package installs
-- hidden instructions / zero-width text
-- broad filesystem writes
+1. **Skills**: instruction overrides, credential access, shell commands, unpinned packages, network calls, hidden text, broad writes.
+2. **MCP servers**: unpinned packages, shell wrappers, broad filesystem roots, endpoints, auto-approval, wildcard tools, literal secrets.
+3. **Hooks**: dangerous commands, unvalidated `$TOOL_INPUT` interpolation, wildcard matchers, network sends, secret dumps.
+4. **Config**: permissive `allow` or empty `deny`, sandbox disabled, auto-approve, literal credentials, wildcard allowlists.
 
-</td>
-<td width="50%">
+Each finding gets a rule ID from the table below. Severity comes from the rule.
 
-### MCP servers
-- unpinned packages (`npx -y`, `@latest`)
-- shell wrappers (`bash -c`)
-- root/home filesystem access
-- external endpoints
-- auto-approve tool calls
-- literal secrets in env
+| Rule | Severity | Title |
+|---|---|---|
+| `AG_SKILL_001` | high | Prompt injection language |
+| `AG_SKILL_002` | high | Credential or secret access |
+| `AG_SKILL_003` | critical | Dangerous shell command |
+| `AG_SKILL_004` | high | Unpinned package execution |
+| `AG_SKILL_005` | medium | External network request |
+| `AG_SKILL_006` | high | Hidden instruction block |
+| `AG_SKILL_007` | high | Broad filesystem write |
+| `AG_MCP_001` | high | Unpinned MCP package |
+| `AG_MCP_002` | critical | Shell wrapper command |
+| `AG_MCP_003` | high | Broad filesystem access |
+| `AG_MCP_004` | medium | Network endpoint configured |
+| `AG_MCP_005` | high | Automatic tool approval |
+| `AG_MCP_006` | critical | Literal secret in MCP config |
+| `AG_MCP_007` | high | Wildcard tool access |
+| `AG_HOOK_001` | critical | Dangerous hook command |
+| `AG_HOOK_002` | high | Unvalidated input interpolation |
+| `AG_HOOK_003` | medium | Wildcard hook matcher |
+| `AG_HOOK_004` | high | Hook network exfiltration risk |
+| `AG_HOOK_005` | critical | Secret dump in hook |
+| `AG_CFG_001` | high | Permissive permissions |
+| `AG_CFG_002` | critical | Sandbox disabled |
+| `AG_CFG_003` | critical | Literal secret in config |
+| `AG_CFG_004` | high | Auto-approve enabled |
+| `AG_CFG_005` | high | Wildcard allowlist |
 
-</td>
-</tr>
-<tr>
-<td width="50%">
+The full rule text is in [`docs/RULES.md`](docs/RULES.md).
 
-### Hooks
-- dangerous commands
-- unvalidated `$TOOL_INPUT` interpolation
-- wildcard matchers (`*`)
-- network exfiltration
-- secret dumps (`printenv`, env forwarding)
+## Install
 
-</td>
-<td width="50%">
-
-### Config
-- wildcard permissions / empty deny lists
-- sandbox disabled
-- auto-approve enabled
-- literal credentials
-- wildcard allowlists
-
-</td>
-</tr>
-</table>
-
-## Commands
+AgentGuard is not on npm. Clone it, build it, and run the compiled CLI:
 
 ```bash
-# hero command
-node dist/src/cli.js scan [path]
-
-# focus by surface
-node dist/src/cli.js skills [path]
-node dist/src/cli.js mcp [path]
-node dist/src/cli.js hooks [path]
-node dist/src/cli.js config [path]
-
-# inventory / score / fixes
-node dist/src/cli.js files [path]
-node dist/src/cli.js explain [path]
-node dist/src/cli.js fix [path]
-
-# reports
-node dist/src/cli.js report [path] --out agentguard.html
-node dist/src/cli.js scan [path] --json
-node dist/src/cli.js scan [path] --sarif --out agentguard.sarif
+git clone https://github.com/yasirusman85/agentguard.git
+cd agentguard
+npm install
+npm run build
+node dist/src/cli.js scan .
 ```
 
-## Options
+That was it.
 
-```text
---json              JSON output
---html              HTML report
---sarif             SARIF 2.1.0 output
---out <file>        Write output to file
---category <name>   Filter to skills, mcp, hooks, or config
---no-color          Disable terminal colors
---help              Show help
---version           Show version
+## Usage
+
+Every command takes an optional `[path]`. It defaults to `.`.
+
+| Command | What it does |
+|---|---|
+| `scan [path]` | Full scan across all four surfaces |
+| `files [path]` | Inventory of supported agent files, with surface and line count |
+| `skills [path]` | Skill findings only |
+| `mcp [path]` | MCP server findings only |
+| `hooks [path]` | Hook findings only |
+| `config [path]` | Configuration findings only |
+| `fix [path]` | Non-destructive fix recommendations, one per rule and file |
+| `explain [path]` | Risk score breakdown per category |
+| `report [path]` | HTML report (to stdout unless `--out` is set) |
+
+| Option | What it does |
+|---|---|
+| `--json` | JSON output |
+| `--html` | HTML output (same as `report`) |
+| `--sarif` | SARIF 2.1.0 output |
+| `--out <file>` | Write output to a file instead of stdout |
+| `--category <name>` | Keep only `skills`, `mcp`, `hooks`, or `config` findings |
+| `--no-color` | Disable terminal colors |
+| `-h`, `--help` | Show usage |
+| `-v`, `--version` | Print the version |
+
+Examples:
+
+```bash
+node dist/src/cli.js scan ~/.claude
+node dist/src/cli.js mcp . --json
+node dist/src/cli.js scan . --sarif --out agentguard.sarif
 ```
 
 ## Supported inputs
 
-- `SKILL.md`, `skill.yaml`, and files under `skills/`
-- `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, JSON with `mcpServers`
-- `hooks.json`, `settings.json`, JSON with `hooks`
-- `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `codex.toml`, `.env`, config JSON/YAML/TOML
+AgentGuard looks at files by name and by content.
 
-AgentGuard ignores dependency, build, cache, and git directories.
+- **Skills**: `SKILL.md`, `skill.yaml`, `skill.yml`, and any file under a `skills/` directory.
+- **MCP**: `.mcp.json`, `mcp.json`, `mcp_config.json`, `mcp-config.json`, `claude_desktop_config.json`, or any JSON with `mcpServers` or `mcp_servers`.
+- **Hooks**: `hooks.json`, `settings.json`, `settings.local.json`, or any JSON with `hooks`.
+- **Config**: `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `opencode.jsonc`, `codex.toml`, `config.json`, `config.yaml`, `config.toml`, any `.env*` file, or JSON with `permissions`, `autoApprove`, or `sandbox`.
+
+Files are skipped when they are larger than 1 MB. The walker ignores `node_modules`, `.git`, `dist`, `coverage`, `.next`, `.cache`, `.turbo`, `vendor`, and `build`.
 
 ## Risk score
 
-Every finding is traceable. No mystery math.
+Every point taken off is tied to a finding.
 
 | Severity | Deduction |
 |---|---:|
@@ -190,7 +180,7 @@ Every finding is traceable. No mystery math.
 | low | 3 |
 | info | 1 |
 
-Each category starts at 100. Overall is the rounded average of `skills`, `mcp`, `hooks`, and `config`.
+Each category starts at 100 and is clamped to 0–100. The overall score is the rounded average of `skills`, `mcp`, `hooks`, and `config`. `explain` prints the breakdown.
 
 ```text
 A  90-100   looks sane
@@ -200,48 +190,33 @@ D  60-69    bad
 F  <60      stop and fix this
 ```
 
-## Privacy
+## CI
 
-- No network calls.
-- No API key.
-- File contents are analyzed in memory and never copied into reports.
-- Evidence is normalized and secret values are redacted.
-- Reports contain paths, line numbers, rule ids, and short redacted snippets only.
-
-## Reports
-
-- **Terminal** for the fast “oh no” moment.
-- **JSON** for automation.
-- **HTML** for a shareable audit receipt.
-- **SARIF** for code scanning / CI.
-
-## Development
+The repo's own workflow (`.github/workflows/ci.yml`) runs the typecheck, the tests, and then a sample scan. The scan writes JSON as an artifact. It treats exit code 1 as a pass, because the sample fixture is meant to fail:
 
 ```bash
-npm install
-npm run typecheck
-npm test
+node dist/src/cli.js scan fixtures/sample-project --json > agentguard-sample.json || test $? -eq 1
 ```
 
-## Exit codes
-
-```text
-0  no critical or high findings
-1  critical or high findings
-2  CLI/runtime error
-```
+In your own pipeline, use the exit code directly. Use `--sarif` if your code scanning tool reads SARIF 2.1.0.
 
 ## FAQ
 
-**Is this a guarantee my agent setup is safe?**  
-No. It catches dangerous patterns fast. It does not prove absence of all risk.
+**Does it need the network?**
+No. It reads files from disk and writes reports to stdout or a file. It makes no network calls. The only URL in the output is the SARIF schema reference.
 
-**Does it phone home?**  
-No. Everything runs locally.
+**Does it send my secrets anywhere?**
+No secret value is printed. Evidence is whitespace-normalized, truncated, and passed through a redaction filter, so a literal `API_KEY` shows as `[redacted]`. File contents are not copied into reports.
 
-**Why fail on critical/high?**  
-Because “critical secret leak” should not be a polite warning.
+**Is there a config file?**
+No. There are no settings and no ignore file. The rules are in `src/rules/catalog.ts`, and the ignored directories are in `src/util/files.ts`.
+
+**What does the exit code mean?**
+`0` means no critical or high findings. `1` means at least one critical or high finding. `2` means a CLI or runtime error, such as an unknown command or flag, or a bad `--category` value. Medium, low, and info findings do not change the exit code.
+
+**Is this a guarantee my agent setup is safe?**
+No. It catches dangerous patterns quickly. It does not prove the absence of risk, and a clean scan is not a security review.
 
 ## License
 
-MIT. The agent gets power. You get the scanner.
+[MIT](LICENSE). The agent gets power. You get the scanner.
