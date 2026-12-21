@@ -179,3 +179,8 @@ test('AG_SKILL_004 lowers the project\'s own package, and still flags a third-pa
   const install = scanFiles(skill('```bash\npip install requests\n```')).find((item) => item.ruleId === 'AG_SKILL_004');
   assert.equal(install?.severity, 'medium');
 });
+
+test('AG_SKILL_004 ignores text that warns about unpinned installs (ECC roundhouse-x402)', () => {
+  const line = 'Pin that version: an unpinned `npx -y mcp-remote` runs whatever the registry serves.';
+  assert.ok(!has(scanFiles(skill(line)), 'AG_SKILL_004'));
+});

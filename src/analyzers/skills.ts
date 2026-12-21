@@ -290,6 +290,10 @@ export function isOwnPackage(name: string, context: ScanContext): boolean {
 
 function unpinnedInstall(line: SourceLine, context: ScanContext): LineHit | undefined {
   for (const match of line.text.matchAll(INSTALL_COMMAND)) {
+    // Text that warns about unpinned installs ("Pin that version: an unpinned `npx -y pkg` runs...") is advice, not an install.
+    if (/\b(?:unpinned|not\s+pinned|without\s+a\s+pin(?:ned)?|pin\s+(?:that|the|this|it|a)\b)/i.test(line.text.slice(0, match.index ?? 0))) {
+      continue;
+    }
     const tool = (match[1] ?? '').toLowerCase().replace(/\s+/g, ' ');
     const rest = match[2] ?? '';
     const ecosystem: 'npm' | 'python' =
