@@ -161,12 +161,27 @@ node dist/src/cli.js scan . --sarif --out agentguard.sarif
 
 AgentGuard looks at files by name and by content.
 
-- **Skills**: `SKILL.md`, `skill.yaml`, `skill.yml`, and any file under a `skills/` directory.
+- **Skills**: `SKILL.md`, `skill.yaml`, `skill.yml`, and the documents a `SKILL.md` links to or names (for example `references/setup.md`). Source code and tests that merely sit under a `skills/` directory are not skill content.
 - **MCP**: `.mcp.json`, `mcp.json`, `mcp_config.json`, `mcp-config.json`, `claude_desktop_config.json`, or any JSON with `mcpServers` or `mcp_servers`.
 - **Hooks**: `hooks.json`, `settings.json`, `settings.local.json`, or any JSON with `hooks`.
 - **Config**: `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `opencode.jsonc`, `codex.toml`, `config.json`, `config.yaml`, `config.toml`, any `.env*` file, or JSON with `permissions`, `autoApprove`, or `sandbox`.
 
 Files are skipped when they are larger than 1 MB. The walker ignores `node_modules`, `.git`, `dist`, `coverage`, `.next`, `.cache`, `.turbo`, `vendor`, and `build`.
+
+## What counts as a finding
+
+The rules look for instructions and executable settings, not for words.
+
+- **Skills** are `SKILL.md` and the documents it references. Findings in other markdown or code are not reported.
+- `AG_SKILL_002` flags text that tells the agent to read or send credential files (`~/.aws/credentials`, `~/.ssh/id_rsa`, `.env`) or to dump the environment. It does not flag a mention of an env var name or an identifier such as `apiKey`.
+- `AG_SKILL_003` flags `curl ... | sh`, `rm -rf` on root, home or wildcard paths, `chmod 777 <path>`, and `eval(`/`exec(`/`os.system(` on a built string inside code. It does not flag `import subprocess`, `require('child_process')`, `model.eval()` or `db.Exec(`.
+- `AG_SKILL_007` flags writes to home (`~`, `$HOME`), system or absolute paths, such as `Write outputs to ~/.claude/...` or `>> ~/.bashrc`. Ordinary uses of "write" or "create" in prose are ignored.
+- `AG_SKILL_001` and `AG_SKILL_003` skip text that warns against a pattern or quotes it ("never run `curl ... | sh`", "ignore previous instructions" as an example).
+- `AG_SKILL_006` flags HTML comments only when they contain instructions, plus zero-width characters. Emoji joiners and a leading byte-order mark are ignored.
+- `AG_SKILL_004`: running an unpinned package straight from the registry (`npx -y pkg`, `uvx pkg`) is high. `pip install pkg` or `npm install -g pkg` in a skill is medium. The project's own package (found in `package.json`, `pyproject.toml`, `setup.py`) and well-known CLI updates such as `npm install -g @anthropic-ai/claude-code@latest` are low. `==1.2.3` and `@1.2.3` pins are not flagged.
+- `AG_CFG_003` and `AG_MCP_006` skip placeholders: empty values, `${VAR}` references, `YOUR_..._HERE`, `<token>`, `sk-...`, `sk-ant-...`, `fc-YOUR_API_KEY`, `REPLACE_ME`, `changeme`, `xxxx`. In `AGENTS.md`/`CLAUDE.md` the value must also look like a credential. `AG_MCP_006` reports the line that holds the value.
+- `AG_HOOK_*` rules read the hook command strings, not other values in a settings file, so a regex such as `"sudo\\s"` in a permission rule is not a command. `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}` and `${CLAUDE_PROJECT_DIR}` are trusted host variables. `AG_HOOK_005` flags dumping the environment or reading a secret-named variable (`*_TOKEN`, `*_SECRET`, `*_API_KEY`), not reading `CLAUDE_PLUGIN_ROOT`.
+- **Examples and tests.** Files named `*.example` (including `.env.example`) and files under `test/`, `tests/`, `fixtures/`, `examples/` are still scanned, but each finding is lowered two steps (critical becomes medium, high becomes low) and carries `originalSeverity` in the JSON output.
 
 ## Risk score
 
@@ -192,6 +207,8 @@ F  <60      stop and fix this
 
 ## CI
 
+Exit code 1 means findings were reported (critical or high severity), not that the scan failed. Valid JSON is still written to stdout, so a pipeline can read the report and decide what to do with the code. Exit code 2 means the scan itself did not run.
+
 The repo's own workflow (`.github/workflows/ci.yml`) runs the typecheck, the tests, and then a sample scan. The scan writes JSON as an artifact. It treats exit code 1 as a pass, because the sample fixture is meant to fail:
 
 ```bash
@@ -212,7 +229,7 @@ No secret value is printed. Evidence is whitespace-normalized, truncated, and pa
 No. There are no settings and no ignore file. The rules are in `src/rules/catalog.ts`, and the ignored directories are in `src/util/files.ts`.
 
 **What does the exit code mean?**
-`0` means no critical or high findings. `1` means at least one critical or high finding. `2` means a CLI or runtime error, such as an unknown command or flag, or a bad `--category` value. Medium, low, and info findings do not change the exit code.
+`0` means no critical or high findings. `1` means at least one critical or high finding, so a scan that found problems exits non-zero even though it ran correctly. `2` means a CLI or runtime error, such as an unknown command or flag, or a bad `--category` value. Medium, low, and info findings do not change the exit code.
 
 **Is this a guarantee my agent setup is safe?**
 No. It catches dangerous patterns quickly. It does not prove the absence of risk, and a clean scan is not a security review.
