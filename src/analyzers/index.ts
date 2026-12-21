@@ -1,4 +1,4 @@
-import type { Finding, TargetFile } from '../types.js';
+import type { Finding, ScanContext, TargetFile } from '../types.js';
 import { analyzeConfig } from './config.js';
 import { analyzeHooks } from './hooks.js';
 import { analyzeMcp } from './mcp.js';
@@ -6,7 +6,7 @@ import { analyzeSkills } from './skills.js';
 
 export interface Analyzer {
   name: string;
-  analyze(targets: TargetFile[]): Finding[];
+  analyze(targets: TargetFile[], context: ScanContext): Finding[];
 }
 
 export const analyzers: Analyzer[] = [

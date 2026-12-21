@@ -12,9 +12,9 @@ const SURFACE_BY_CATEGORY: Record<Category, Surface> = {
 
 type FindingInput = Omit<
   Finding,
-  'id' | 'ruleId' | 'severity' | 'category' | 'surface' | 'title' | 'confidence' | 'suggestion'
+  'id' | 'ruleId' | 'severity' | 'category' | 'surface' | 'title' | 'confidence' | 'suggestion' | 'originalSeverity'
 > &
-  Partial<Pick<Finding, 'confidence' | 'suggestion'>>;
+  Partial<Pick<Finding, 'confidence' | 'suggestion' | 'severity'>>;
 
 export function makeFinding(ruleId: string, input: FindingInput): Finding {
   const rule = RULES[ruleId];
@@ -32,7 +32,7 @@ export function makeFinding(ruleId: string, input: FindingInput): Finding {
     ...input,
     id,
     ruleId,
-    severity: rule.severity,
+    severity: input.severity ?? rule.severity,
     category: rule.category,
     surface: SURFACE_BY_CATEGORY[rule.category],
     title: rule.title,

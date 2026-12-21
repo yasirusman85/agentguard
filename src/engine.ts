@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { analyzers } from './analyzers/index.js';
-import { countHooks, countMcpServers, discoverTargets } from './discovery/targets.js';
+import { countHooks, countMcpServers, discoverProject } from './discovery/targets.js';
 import { computeRiskScore, countFindings } from './scorecard.js';
 import type { Finding, ScanOptions, ScanResult, Severity } from './types.js';
 import { VERSION } from './version.js';
@@ -12,6 +12,39 @@ const SEVERITY_RANK: Record<Severity, number> = {
   low: 3,
   info: 4
 };
+
+const REDUCED: Record<Severity, Severity> = {
+  critical: 'medium',
+  high: 'low',
+  medium: 'low',
+  low: 'info',
+  info: 'info'
+};
+
+const EXAMPLE_DIRECTORY = /(?:^|\/)(?:tests?|__tests__|fixtures?|__fixtures__|examples?|testdata)\//i;
+const EXAMPLE_FILE = /(?:^|\/)[^/]*\.(?:example|sample|template|dist)(?:\.[^/]*)?$/i;
+
+/** True for example, template, test and fixture files, which are not live configuration. */
+export function isExamplePath(relative: string): boolean {
+  return EXAMPLE_DIRECTORY.test(relative) || EXAMPLE_FILE.test(relative);
+}
+
+/** Lowers severity for findings in example and test files so they never report as critical. */
+function reduceExampleSeverity(finding: Finding): Finding {
+  if (!isExamplePath(finding.path)) {
+    return finding;
+  }
+  const severity = REDUCED[finding.severity];
+  if (severity === finding.severity) {
+    return finding;
+  }
+  return {
+    ...finding,
+    severity,
+    originalSeverity: finding.originalSeverity ?? finding.severity,
+    detail: `${finding.detail} (Example or test file: severity lowered from ${finding.originalSeverity ?? finding.severity}.)`
+  };
+}
 
 function sortFindings(findings: Finding[]): Finding[] {
   return [...findings].sort((left, right) => {
@@ -27,7 +60,7 @@ function sortFindings(findings: Finding[]): Finding[] {
 
 export function scan(target: string, options: ScanOptions = { category: undefined, surface: undefined }): ScanResult {
   const absoluteRoot = path.resolve(target);
-  const targets = discoverTargets(absoluteRoot);
+  const { targets, context } = discoverProject(absoluteRoot);
   const files = targets.map((item) => ({
     path: item.path,
     source: item.source,
@@ -36,7 +69,7 @@ export function scan(target: string, options: ScanOptions = { category: undefine
     bytes: Buffer.byteLength(item.content, 'utf8')
   }));
 
-  let findings = analyzers.flatMap((analyzer) => analyzer.analyze(targets));
+  let findings = analyzers.flatMap((analyzer) => analyzer.analyze(targets, context)).map(reduceExampleSeverity);
   if (options.category) {
     findings = findings.filter((item) => item.category === options.category);
   }

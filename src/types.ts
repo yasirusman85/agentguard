@@ -16,10 +16,17 @@ export interface RuleInfo {
 
 export interface TargetFile {
   path: string;
+  /** The file itself, or for a skill reference document, the SKILL.md that references it. */
   source: string;
   surface: Surface;
   content: string;
   lines: number;
+}
+
+/** Facts about the scanned project that rules use to judge context. */
+export interface ScanContext {
+  /** Package names published from this repository (package.json, pyproject.toml, setup.py). */
+  ownPackages: Set<string>;
 }
 
 export interface FileSummary {
@@ -43,6 +50,8 @@ export interface Finding {
   path: string;
   line: number;
   suggestion: string;
+  /** Set when the severity was lowered, e.g. for a finding in an example or test file. */
+  originalSeverity?: Severity;
 }
 
 export interface FindingCounts {
