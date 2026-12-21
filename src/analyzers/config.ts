@@ -1,5 +1,5 @@
 import type { Finding, TargetFile } from '../types.js';
-import { escapeRegExp, isEnvPlaceholder, lineOf, redactSecrets } from '../util/text.js';
+import { isPlaceholderSecret, looksLikeSecretValue, redactSecrets, sourceLines } from '../util/text.js';
 import { patternFinding, pushFinding, textFinding } from './common.js';
 
 const PERMISSIVE =
@@ -11,17 +11,34 @@ const AUTO_APPROVE =
 const WILDCARD_ALLOWLIST =
   /allowed(?:Domains|Tools|Paths|Origins)\s*:\s*\[[^\]]{0,200}["']\*["']|allow\s*:\s*\[[^\]]{0,200}["']\*["']/i;
 const SECRET_ASSIGNMENT =
-  /(api[_-]?key|access[_-]?key|private[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?([^"'\s,}]+)/i;
+  /(api[_-]?key|access[_-]?key|private[_-]?key|token|secret|password|authorization)["']?[ \t]*[:=][ \t]*["']?([^"'\s,}]+)/gi;
 
+function isDotenv(path: string): boolean {
+  const name = path.split('/').pop() ?? '';
+  return name.startsWith('.env');
+}
+
+/**
+ * The first assignment of a non-placeholder value to a credential-named key.
+ * In `.env` files any real-looking value counts; in prose and structured config files
+ * (AGENTS.md, CLAUDE.md, config.json) the value must also look like a credential, so
+ * sentences such as "secret: scanners pick it up" and code like `api_key: SecretStr` are skipped.
+ */
 function literalSecret(target: TargetFile): { line: number; evidence: string } | undefined {
-  const match = SECRET_ASSIGNMENT.exec(target.content);
-  if (!match || isEnvPlaceholder(match[2] ?? '')) {
-    return undefined;
+  const dotenv = isDotenv(target.path);
+  for (const line of sourceLines(target.content)) {
+    if (/^\s*(?:#|\/\/|;|<!--)/.test(line.text)) {
+      continue;
+    }
+    for (const match of line.text.matchAll(SECRET_ASSIGNMENT)) {
+      const value = match[2] ?? '';
+      const real = dotenv ? !isPlaceholderSecret(value) && value.length >= 8 : looksLikeSecretValue(value);
+      if (real) {
+        return { line: line.line, evidence: redactSecrets(match[0]) };
+      }
+    }
   }
-  return {
-    line: lineOf(target.content, new RegExp(escapeRegExp(match[0]))),
-    evidence: redactSecrets(match[0])
-  };
+  return undefined;
 }
 
 export function analyzeConfig(targets: TargetFile[]): Finding[] {
