@@ -1,9 +1,10 @@
 import type { Finding, TargetFile } from '../types.js';
 import { isRecord, parseJson, walk } from '../util/text.js';
-import { escapeRegExp, isEnvPlaceholder, isSecretKey, lineOf } from '../util/text.js';
+import { escapeRegExp, isPlaceholderSecret, isSecretKey, lineOf, lineOfJsonValue } from '../util/text.js';
 import { textFinding } from './common.js';
 
-const UNPINNED = /\bnpx\s+(?:-y|--yes)\b|\buvx\b|@latest\b|:latest\b/i;
+const RUNNERS = new Set(['npx', 'bunx', 'uvx', 'pipx', 'dlx']);
+const RUNNER_FLAGS_WITH_VALUE = new Set(['--from', '-p', '--package', '--python', '--with', '--index-url', '-i']);
 const SHELL_WRAPPER = /\b(?:sh|bash|zsh|cmd)\s+-c\b|\/bin\/(?:ba)?sh/i;
 const BROAD_FS = /(?:allowed[-_]?director(?:y|ies)|root[-_]?dir|cwd)[^\n]{0,80}(?:"\/"|"~"|"\*"|:\s*\/)/i;
 const NETWORK = /https?:\/\//i;
@@ -46,15 +47,86 @@ function serverLine(target: TargetFile, name: string): number {
   return lineOf(target.content, new RegExp(escapeRegExp(name)));
 }
 
-function hasLiteralSecret(servers: Record<string, unknown>): boolean {
-  let found = false;
-  walk(servers, (record, key) => {
+/** Splits a server's command and args into one argument list. */
+function commandArgs(server: Record<string, unknown>): string[] {
+  const command = server['command'];
+  const args = Array.isArray(server['args']) ? server['args'].filter((item): item is string => typeof item === 'string') : [];
+  if (Array.isArray(command)) {
+    return [...command.filter((item): item is string => typeof item === 'string'), ...args];
+  }
+  if (typeof command === 'string') {
+    return [...command.trim().split(/\s+/).map((item) => item.replace(/^["']+|["']+$/g, '')), ...args];
+  }
+  return args;
+}
+
+function isPinnedSpec(spec: string): boolean {
+  const value = spec.replace(/^["']|["']$/g, '');
+  if (/==|===|~=/.test(value)) {
+    return true; // python pin: pkg==1.2.3
+  }
+  const npm = /^(@[^/@\s]+\/[^@\s]+|[^@\s]+)@(.+)$/.exec(value);
+  if (npm?.[2]) {
+    return /^[v=~^]?\d+\.\d+/.test(npm[2]);
+  }
+  const python = /^[A-Za-z0-9_.\[\]-]+@\s*\d/.exec(value);
+  return Boolean(python);
+}
+
+/** The package a runner (npx, uvx, ...) launches, when it is not pinned to a version. */
+function unpinnedPackage(server: Record<string, unknown>): string | undefined {
+  const args = commandArgs(server);
+  for (let index = 0; index < args.length; index += 1) {
+    const base = (args[index] ?? '').split(/[\\/]/).pop()?.replace(/\.(?:cmd|exe)$/i, '').toLowerCase() ?? '';
+    const isRunner =
+      RUNNERS.has(base) || ((base === 'pnpm' || base === 'pipx') && /^(?:dlx|run)$/.test(args[index + 1] ?? ''));
+    if (base === 'docker') {
+      const image = args.slice(index + 1).find((item) => /^[\w.\/-]+:[\w.-]+$|^[\w.-]+\/[\w.\/-]+$/.test(item));
+      if (image && (image.endsWith(':latest') || !image.includes(':'))) {
+        return image;
+      }
+      return undefined;
+    }
+    if (!isRunner) {
+      continue;
+    }
+    let cursor = index + 1;
+    if (base === 'pnpm' || (base === 'pipx' && args[cursor] === 'run')) {
+      cursor += 1;
+    }
+    for (; cursor < args.length; cursor += 1) {
+      const token = args[cursor] ?? '';
+      if (RUNNER_FLAGS_WITH_VALUE.has(token)) {
+        const value = args[cursor + 1] ?? '';
+        if (token === '--from' || token === '-p' || token === '--package') {
+          return isPinnedSpec(value) ? undefined : value;
+        }
+        cursor += 1;
+        continue;
+      }
+      if (token.startsWith('-')) {
+        continue;
+      }
+      return isPinnedSpec(token) ? undefined : token;
+    }
+  }
+  return undefined;
+}
+
+interface LiteralSecret {
+  key: string;
+  value: string;
+}
+
+function literalSecret(server: Record<string, unknown>): LiteralSecret | undefined {
+  let found: LiteralSecret | undefined;
+  walk(server, (record, key) => {
     if (found || !isSecretKey(key)) {
       return;
     }
     const value = record[key];
-    if (typeof value === 'string' && !isEnvPlaceholder(value)) {
-      found = true;
+    if (typeof value === 'string' && !isPlaceholderSecret(value)) {
+      found = { key, value };
     }
   });
   return found;
@@ -75,13 +147,14 @@ export function analyzeMcp(targets: TargetFile[]): Finding[] {
       const serverText = JSON.stringify(server);
       const line = serverLine(target, name);
 
-      if (UNPINNED.test(serverText)) {
+      const unpinned = unpinnedPackage(server);
+      if (unpinned) {
         findings.push(
           textFinding(
             target,
             'AG_MCP_001',
-            serverText,
-            line,
+            unpinned,
+            lineOfJsonValue(target.content, undefined, unpinned) ?? line,
             `MCP server ${name} launches a package without a pinned version.`,
             'Pin the package to an exact version and review changes before updating it.'
           )
@@ -148,13 +221,14 @@ export function analyzeMcp(targets: TargetFile[]): Finding[] {
           )
         );
       }
-      if (hasLiteralSecret({ [name]: server })) {
+      const secret = literalSecret(server);
+      if (secret) {
         findings.push(
           textFinding(
             target,
             'AG_MCP_006',
-            serverText,
-            line,
+            `${secret.key}: [redacted]`,
+            lineOfJsonValue(target.content, secret.key, secret.value) ?? line,
             `MCP server ${name} contains a literal credential.`,
             'Move the credential to an environment variable or secret manager and remove it from this file.'
           )
